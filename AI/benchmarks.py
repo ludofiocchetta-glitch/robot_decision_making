@@ -317,7 +317,7 @@ def main():
     parser = argparse.ArgumentParser(description="Benchmark AI Task 1 (Sokoban)")
     parser.add_argument("--domain-a", type=str, default="sokoban_model_a.pddl")
     parser.add_argument("--domain-b", type=str, default="sokoban_model_b.pddl")
-    parser.add_argument("--timeout", type=float, default=30.0, help="Time limit [s] per single instance/planner")
+    parser.add_argument("--timeout", type=float, default=60.0, help="Time limit [s] per single instance/planner")
     parser.add_argument("--out-dir", type=str, default="benchmarks")
     parser.add_argument("--problems-dir", type=str, default="problems_bench")
     parser.add_argument("--large", action="store_true", help="Also include 15x15 maps")
