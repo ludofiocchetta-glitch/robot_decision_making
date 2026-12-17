@@ -70,7 +70,7 @@ class DriveController:
       desired_yaw = np.arctan2(dy, dx)
       yaw_err = wrap_angle(desired_yaw - robot_yaw)
 
-      if abs(yaw_err) > 0.2:  # ~11 gradi: ruota sul posto finché non punta al target
+      if abs(yaw_err) > 0.2:  # ~11 degrees: rotate on place until doesn't point on target
         v_lin = 0.0
         v_ang = np.clip(3.0 * yaw_err, -2.5, 2.5)
       else:
