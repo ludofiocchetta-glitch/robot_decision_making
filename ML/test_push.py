@@ -701,6 +701,16 @@ def save_summary_plot(
     ax2.axhline(3.0, color="#666666", linestyle=":", linewidth=1.2, label="Expert dataset tol (3 cm)")
     ax2.axhline(success_tol * 100.0, color=TARGET_COLOR, linestyle="--", linewidth=1.4,
                 label=f"Eval tol ({success_tol*100:.0f} cm)")
+
+    # Zoom sulla fascia utile (0-6 cm) segnalando eventuali outlier fuori scala
+    y_zoom_max = max(6.0, success_tol * 100.0 * 1.3)
+    ax2.set_ylim(0, y_zoom_max)
+    for i, vals in enumerate(groups, start=1):
+        outliers_hi = [v for v in vals if v > y_zoom_max]
+        if outliers_hi:
+            ax2.annotate(f"↑ {max(outliers_hi):.0f} cm", xy=(i, y_zoom_max),
+                         xytext=(i, y_zoom_max - 0.35), ha="center", va="top",
+                         fontsize=8, color="#b00020", fontweight="bold")
     ax2.set_ylabel("Final settled box-to-target distance (cm)")
     ax2.set_title("Final Positioning Error Distribution")
     ax2.legend(fontsize=8.2)
@@ -719,6 +729,12 @@ def save_summary_plot(
                     color=TUNED_COLOR, marker=marker, s=55, alpha=0.85,
                     label=f"Tuned ({sp.upper()})")
     ax3.axhline(success_tol * 100.0, color=TARGET_COLOR, linestyle="--", linewidth=1.2)
+    ax3.set_xlim(3.5, 4.3)
+    ax3.set_ylim(0, 6.0)
+    ax3.annotate("Outlier OOD (timeout):\n10.0 s, ~68 cm",
+                 xy=(4.28, 5.7), ha="right", va="top",
+                 fontsize=7.8, color="#b00020",
+                 bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="#b00020", alpha=0.85))
     ax3.set_xlabel("Push duration (s)")
     ax3.set_ylabel("Final settled distance (cm)")
     ax3.set_title("Push Duration vs Positioning Error")
@@ -746,7 +762,9 @@ def save_summary_plot(
     ax4.plot(tt[:, 0], tt[:, 1], color=TUNED_COLOR, linewidth=2.2, label="Box (Tuned)")
     ax4.plot(tr[:, 0], tr[:, 1], color=TUNED_COLOR, linewidth=1.4, linestyle="--", alpha=0.8,
              label="Robot (Tuned)")
-    ax4.set_aspect("equal", adjustable="datalim")
+    ax4.set_aspect("equal", adjustable="box")
+    ax4.set_xlim(-1.15, 1.15)
+    ax4.set_ylim(-0.30, 0.30)
     ax4.set_xlabel("X (m)")
     ax4.set_ylabel("Y (m)")
     ax4.set_title(f"Top-Down Trajectory — {rep_id}")
