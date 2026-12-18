@@ -14,7 +14,11 @@
     (left-dir ?d1 - dir ?d2 - dir)
     (right-dir ?d1 - dir ?d2 - dir)
     (is-goal ?l - loc)
-    (box-done ?b - box)
+    (non-goal ?l - loc)
+    (target-filled ?l - loc)   ;; used for cases 1 and 3
+    (keep-on-goal)             ;; enabled for cases 1 and 3
+    (remove-on-goal)           ;; enabled for case 2 (box removal)
+    (box-done ?b - box)        ;; used for case 2
   )
 
   (:functions
@@ -47,7 +51,7 @@
     )
   )
 
-  ;; go ahead of one cell (drive)
+  ;; Move one cell forward (drive)
   (:action f
     :parameters (?from - loc ?to - loc ?d - dir)
     :precondition (and
@@ -65,13 +69,15 @@
     )
   )
 
-  ;; push the box in front of it (case 1 and 3)
+  ;; Push between two non-goal cells (all cases)
   (:action push
     :parameters (?rpos - loc ?bpos - loc ?tpos - loc ?d - dir ?b - box)
     :precondition (and
       (robot-at ?rpos)
       (facing ?d)
       (box-at ?b ?bpos)
+      (non-goal ?bpos)
+      (non-goal ?tpos)
       (adj ?rpos ?bpos ?d)
       (adj ?bpos ?tpos ?d)
       (clear ?tpos)
@@ -87,16 +93,97 @@
     )
   )
 
-  ;; push the box on target and delete it (case 2)
-  (:action push-remove
+  ;; Push from a non-goal cell onto a goal cell (cases 1 and 3)
+  (:action push-to-goal
     :parameters (?rpos - loc ?bpos - loc ?tpos - loc ?d - dir ?b - box)
     :precondition (and
+      (keep-on-goal)
       (robot-at ?rpos)
       (facing ?d)
       (box-at ?b ?bpos)
+      (non-goal ?bpos)
+      (is-goal ?tpos)
       (adj ?rpos ?bpos ?d)
       (adj ?bpos ?tpos ?d)
+      (clear ?tpos)
+    )
+    :effect (and
+      (not (robot-at ?rpos))
+      (robot-at ?bpos)
+      (not (box-at ?b ?bpos))
+      (box-at ?b ?tpos)
+      (target-filled ?tpos)
+      (clear ?rpos)
+      (not (clear ?tpos))
+      (increase (total-cost) 1)
+    )
+  )
+
+  ;; Push from a goal cell onto a non-goal cell (cases 1 and 3)
+  (:action push-from-goal
+    :parameters (?rpos - loc ?bpos - loc ?tpos - loc ?d - dir ?b - box)
+    :precondition (and
+      (keep-on-goal)
+      (robot-at ?rpos)
+      (facing ?d)
+      (box-at ?b ?bpos)
+      (is-goal ?bpos)
+      (non-goal ?tpos)
+      (adj ?rpos ?bpos ?d)
+      (adj ?bpos ?tpos ?d)
+      (clear ?tpos)
+    )
+    :effect (and
+      (not (robot-at ?rpos))
+      (robot-at ?bpos)
+      (not (box-at ?b ?bpos))
+      (box-at ?b ?tpos)
+      (not (target-filled ?bpos))
+      (clear ?rpos)
+      (not (clear ?tpos))
+      (increase (total-cost) 1)
+    )
+  )
+
+  ;; Push from a goal cell onto another goal cell (cases 1 and 3)
+  (:action push-goal-to-goal
+    :parameters (?rpos - loc ?bpos - loc ?tpos - loc ?d - dir ?b - box)
+    :precondition (and
+      (keep-on-goal)
+      (robot-at ?rpos)
+      (facing ?d)
+      (box-at ?b ?bpos)
+      (is-goal ?bpos)
       (is-goal ?tpos)
+      (adj ?rpos ?bpos ?d)
+      (adj ?bpos ?tpos ?d)
+      (clear ?tpos)
+    )
+    :effect (and
+      (not (robot-at ?rpos))
+      (robot-at ?bpos)
+      (not (box-at ?b ?bpos))
+      (box-at ?b ?tpos)
+      (not (target-filled ?bpos))
+      (target-filled ?tpos)
+      (clear ?rpos)
+      (not (clear ?tpos))
+      (increase (total-cost) 1)
+    )
+  )
+
+  ;; Push onto the target cell and remove the box (case 2)
+  (:action push-remove
+    :parameters (?rpos - loc ?bpos - loc ?tpos - loc ?d - dir ?b - box)
+    :precondition (and
+      (remove-on-goal)
+      (robot-at ?rpos)
+      (facing ?d)
+      (box-at ?b ?bpos)
+      (non-goal ?bpos)
+      (is-goal ?tpos)
+      (adj ?rpos ?bpos ?d)
+      (adj ?bpos ?tpos ?d)
       (clear ?tpos)
     )
     :effect (and

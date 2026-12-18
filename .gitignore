@@ -1,2 +1,4 @@
 *.npz
 results/
+problems_bench/
+logs/

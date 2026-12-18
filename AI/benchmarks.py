@@ -84,8 +84,7 @@ def run_single_solve(
     domain_path: str,
     problem_path: str,
     planner_name: str,
-    timeout: float,
-    memory_limit_mb: Optional[int] = None
+    timeout: float
 ) -> Dict:
     """Runs a single solve followed by independent plan validation."""
     reader = PDDLReader()
