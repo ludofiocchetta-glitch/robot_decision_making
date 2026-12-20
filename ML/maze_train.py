@@ -10,7 +10,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from dataset import DEFAULT_NPZ_PATH, create_dataloaders
+from maze_dataset import DEFAULT_NPZ_PATH, create_dataloaders
 
 BASE_DIR = Path(__file__).resolve().parent
 CKPT_DIR = BASE_DIR / "checkpoints"
