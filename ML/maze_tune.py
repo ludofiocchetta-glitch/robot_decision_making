@@ -10,8 +10,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from dataset import DEFAULT_NPZ_PATH, create_dataloaders
-from train import (
+from maze_dataset import DEFAULT_NPZ_PATH, create_dataloaders
+from maze_train import (
     CKPT_DIR,
     JOINT_NAMES,
     RESULTS_DIR,
@@ -102,7 +102,7 @@ def predict_tensors(
 
 
 def resolve_target_arch(baseline_json_path: Path) -> tuple[dict, str]:
-    """Read winning neural architecture from train.py results, or use ResMLP fallback."""
+    """Read winning neural architecture and activation from maze_train.py results."""
     if baseline_json_path.exists():
         with open(baseline_json_path, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -116,31 +116,34 @@ def resolve_target_arch(baseline_json_path: Path) -> tuple[dict, str]:
                     "hidden_dim": cfg.get("hidden_dim", 256),
                     "num_blocks": cfg.get("num_blocks", 2),
                     "use_layernorm": bool(cfg.get("use_layernorm", False)),
+                    "activation": cfg.get("activation", "relu").lower(),
                     "output_activation": cfg.get("output_activation", "linear"),
-                    "optimizer": cfg.get("optimizer", "adamw"),
-                    "grad_clip": cfg.get("grad_clip", 1.0),
+                    "optimizer": cfg.get("optimizer", "adam").lower(),
+                    "grad_clip": cfg.get("grad_clip", None),
                 }, best_name
 
     fallback = {
-        "arch": "resmlp",
-        "hidden_dims": [],
-        "hidden_dim": 256,
-        "num_blocks": 2,
-        "use_layernorm": True,
+        "arch": "mlp",
+        "hidden_dims": [256, 256],
+        "hidden_dim": 0,
+        "num_blocks": 0,
+        "use_layernorm": False,
+        "activation": "relu",
         "output_activation": "linear",
-        "optimizer": "adamw",
-        "grad_clip": 1.0
+        "optimizer": "adam",
+        "grad_clip": None
     }
-    return fallback, "fallback_resmlp_256x2_ln"
+    return fallback, "fallback_mlp_256x256_relu"
 
 
 def arch_label(arch_spec: dict) -> str:
+    act = arch_spec.get("activation", "relu").upper()
     if arch_spec["arch"] == "resmlp":
         ln = "_ln" if arch_spec["use_layernorm"] else ""
-        return f"ResMLP {arch_spec['hidden_dim']}x{arch_spec['num_blocks']}{ln}"
+        return f"ResMLP {arch_spec['hidden_dim']}x{arch_spec['num_blocks']}{ln} ({act})"
     dims = "x".join(str(d) for d in arch_spec["hidden_dims"])
     ln = "_ln" if arch_spec["use_layernorm"] else ""
-    return f"MLP {dims}{ln}"
+    return f"MLP {dims}{ln} ({act})"
 
 
 def config_key(cfg: dict) -> tuple:
@@ -364,42 +367,47 @@ def save_grid_heatmap(
     plt.close(fig)
 
 
-def save_scheduler_activation_plot(
+def save_optimizer_scheduler_plot(
     stage2_results: list[dict],
     best_name: str,
     out_path: Path
 ):
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14.4, 5.1))
 
+    opt_colors = {
+        "adam": ACT_COLORS["relu"],
+        "adamw": ACT_COLORS["gelu"]
+    }
+
     labels = [
-        f"{r['config']['activation'].upper()}\n{r['config']['scheduler']}"
+        f"{r['config']['optimizer'].upper()}\n{r['config']['scheduler']}"
         for r in stage2_results
     ]
     vals = [r["val_rmse"] for r in stage2_results]
     colors = [BEST_COLOR if r["name"] == best_name else BASE_COLOR for r in stage2_results]
     bars = ax1.bar(labels, vals, color=colors)
     ax1.set_ylabel("Validation RMSE (norm. torque)")
-    ax1.set_title("Activation x Scheduler (purple = best)")
+    ax1.set_title("Optimizer x Scheduler (purple = best)")
     ax1.set_ylim(0, max(vals) * 1.24)
-    ax1.tick_params(axis="x", labelsize=8)
+    ax1.tick_params(axis="x", labelsize=8.5)
     ax1.grid(True, axis="y", alpha=0.3)
     for bar, v in zip(bars, vals):
         ax1.text(
             bar.get_x() + bar.get_width() / 2, v,
-            f"{v:.4f}", ha="center", va="bottom", fontsize=8
+            f"{v:.4f}", ha="center", va="bottom", fontsize=8.5
         )
 
     for r in stage2_results:
-        act = r["config"]["activation"].lower()
+        opt = r["config"]["optimizer"].lower()
         sched = r["config"]["scheduler"].lower()
         val_mse = np.maximum(np.asarray(r["history"]["val_mse"]), 1e-12)
         ep = np.arange(1, len(val_mse) + 1)
         is_best = r["name"] == best_name
-        label = f"{act.upper()} + {sched}" + (" (best)" if is_best else "")
+        label = f"{opt.upper()} + {sched}" + (" (best)" if is_best else "")
         ax2.semilogy(
             ep, val_mse,
             label=label,
-            color=ACT_COLORS.get(act, "#525252"),
+            color=opt_colors.get(opt, "#525252"),
             linestyle=SCHED_LINESTYLES.get(sched, "-"),
             linewidth=2.5 if is_best else 1.4,
             alpha=1.0 if is_best else 0.85,
@@ -408,8 +416,8 @@ def save_scheduler_activation_plot(
 
     ax2.set_xlabel("Epoch")
     ax2.set_ylabel("Validation MSE (norm. torque²) — log scale")
-    ax2.set_title("Convergence: Color = Activation, Style = Scheduler")
-    ax2.legend(fontsize=7.5, ncol=2)
+    ax2.set_title("Convergence: Color = Optimizer, Style = Scheduler")
+    ax2.legend(fontsize=8, ncol=2)
     ax2.grid(True, which="both", alpha=0.3)
 
     plt.tight_layout()
@@ -513,11 +521,11 @@ def save_baseline_vs_tuned_plot(
     fig, ax = plt.subplots(figsize=(8.4, 4.8))
     b1 = ax.bar(
         x - w / 2, [baseline_val_rmse, baseline_test_rmse],
-        width=w, color=BASE_COLOR, label=f"train.py: {baseline_name}"
+        width=w, color=BASE_COLOR, label=f"maze_train.py: {baseline_name}"
     )
     b2 = ax.bar(
         x + w / 2, [tuned_val_rmse, tuned_test_rmse],
-        width=w, color=BEST_COLOR, label=f"tune.py: {tuned_name}"
+        width=w, color=BEST_COLOR, label=f"maze_tune.py: {tuned_name}"
     )
     ax.set_xticks(x)
     ax.set_xticklabels(["Validation RMSE", "Test RMSE"])
@@ -554,12 +562,13 @@ def main():
 
     baseline_json_path = RESULTS_DIR / "experiment_results.json"
     target_arch, source_name = resolve_target_arch(baseline_json_path)
+    base_act = target_arch["activation"]
+    base_opt = target_arch["optimizer"]
 
     print(f"Device: {device} ({device_name})")
     print(f"Dataset: {DEFAULT_NPZ_PATH}")
-    print(f"Target architecture ({source_name}): {arch_label(target_arch)}")
+    print(f"Target model ({source_name}): {arch_label(target_arch)} | opt={base_opt}")
 
-    # Adjust kwargs here if your Task 2 dataset.py exposes extra filtering arguments
     train_loader, val_loader, test_loader, stats = create_dataloaders(
         npz_path=DEFAULT_NPZ_PATH,
         batch_size=256,
@@ -619,7 +628,7 @@ def main():
             best_overall = (res["val_mse"], res, state_dict, model, history)
         return res
 
-    # -------- Stage 1: Grid search lr x batch_size (SiLU + plateau) --------
+    # -------- Stage 1: Grid search lr x batch_size (best model fixed) --------
     lrs = [3e-4, 5e-4, 1e-3, 2e-3]
     batch_sizes = [256, 512, 1024]
     grid_rmse = np.zeros((len(lrs), len(batch_sizes)), dtype=np.float64)
@@ -629,9 +638,10 @@ def main():
         for j, bs in enumerate(batch_sizes):
             cfg = {
                 **target_arch,
-                "name": f"s1_silu_lr{format_lr(lr)}_bs{bs}",
+                "name": f"s1_{base_act}_lr{format_lr(lr)}_bs{bs}",
                 "stage": "stage1_lr_bs_grid",
-                "activation": "silu",
+                "activation": base_act,
+                "optimizer": base_opt,
                 "dropout": 0.0,
                 "lr": lr,
                 "weight_decay": 1e-4,
@@ -649,16 +659,17 @@ def main():
     s1_bs = best_s1["config"]["batch_size"]
     print(f"\n>>> Best Stage 1: {best_s1['name']} (Val RMSE={best_s1['val_rmse']:.4f})")
 
-    # -------- Stage 2: Activation x Scheduler (best lr & batch_size) --------
+    # -------- Stage 2: Optimizer x Scheduler (best arch & activation fixed) --------
     stage2_results = []
-    for act in ("relu", "gelu", "silu", "tanh"):
+    for opt in ("adam", "adamw"):
         for sched in ("plateau", "cosine"):
             pat = plateau_patience if sched == "plateau" else cosine_patience
             cfg = {
                 **target_arch,
-                "name": f"s2_{act}_{sched}_lr{format_lr(s1_lr)}_bs{s1_bs}",
-                "stage": "stage2_act_scheduler",
-                "activation": act,
+                "name": f"s2_{base_act}_{opt}_{sched}_lr{format_lr(s1_lr)}_bs{s1_bs}",
+                "stage": "stage2_opt_scheduler",
+                "activation": base_act,
+                "optimizer": opt,
                 "dropout": 0.0,
                 "lr": s1_lr,
                 "weight_decay": 1e-4,
@@ -670,7 +681,7 @@ def main():
             stage2_results.append(run_or_reuse(cfg))
 
     best_s2 = min(stage2_results, key=lambda r: r["val_mse"])
-    s2_act = best_s2["config"]["activation"]
+    s2_opt = best_s2["config"]["optimizer"]
     s2_sched = best_s2["config"]["scheduler"]
     s2_pat = best_s2["config"]["patience"]
     print(f"\n>>> Best Stage 2: {best_s2['name']} (Val RMSE={best_s2['val_rmse']:.4f})")
@@ -690,9 +701,10 @@ def main():
         do_str = str(do).replace(".", "")
         cfg = {
             **target_arch,
-            "name": f"s3_{s2_act}_{s2_sched}_wd{wd_str}_do{do_str}",
+            "name": f"s3_{base_act}_{s2_opt}_{s2_sched}_wd{wd_str}_do{do_str}",
             "stage": "stage3_regularization",
-            "activation": s2_act,
+            "activation": base_act,
+            "optimizer": s2_opt,
             "dropout": do,
             "lr": s1_lr,
             "weight_decay": wd,
@@ -784,7 +796,7 @@ def main():
 
     total_time_sec = round(time.perf_counter() - t_total_start, 2)
 
-    # Save tuned checkpoint compatible with train.load_walk_policy
+    # Save tuned checkpoint compatible with maze_train.load_walk_policy
     tuned_ckpt_path = CKPT_DIR / "best_walk_policy_tuned.pt"
     torch.save(
         {
@@ -810,7 +822,7 @@ def main():
         tuned_ckpt_path
     )
 
-    # Compare against train.py winner if available
+    # Compare against maze_train.py winner if available
     baseline_comparison = None
     if baseline_json_path.exists():
         with open(baseline_json_path, "r", encoding="utf-8") as f:
@@ -837,7 +849,7 @@ def main():
                 TUNE_RESULTS_DIR / "tune_baseline_vs_tuned.png"
             )
             print(
-                f"\nComparison vs {b_name} (train.py): "
+                f"\nComparison vs {b_name} (maze_train.py): "
                 f"Val RMSE {b_val_rmse:.4f} -> {best_res['val_rmse']:.4f} "
                 f"({baseline_comparison['val_rmse_delta_pct']:+.2f}%) | "
                 f"Test RMSE {b_test_rmse:.4f} -> {test_metrics['rmse']:.4f} "
@@ -850,6 +862,7 @@ def main():
         "seed": int(seed),
         "source_architecture": source_name,
         "target_arch": target_arch,
+        "target_activation": base_act,
         "total_tuning_time_sec": total_time_sec,
         "best_stage1_model": best_s1["name"],
         "best_stage2_model": best_s2["name"],
@@ -872,12 +885,12 @@ def main():
 
     save_grid_heatmap(
         lrs, batch_sizes, grid_rmse,
-        f"Stage 1 Grid Search ({arch_label(target_arch)}, SiLU) — Val RMSE",
+        f"Stage 1 Grid Search ({arch_label(target_arch)}) — Val RMSE",
         TUNE_RESULTS_DIR / "tune_grid_lr_bs.png"
     )
-    save_scheduler_activation_plot(
+    save_optimizer_scheduler_plot(
         stage2_results, best_s2["name"],
-        TUNE_RESULTS_DIR / "tune_scheduler_activation.png"
+        TUNE_RESULTS_DIR / "tune_optimizer_scheduler.png"
     )
     save_regularization_plot(
         stage3_results, best_s3["name"],
