@@ -237,14 +237,14 @@ def main():
         best_epoch,
         test_metrics["mse"],
         f"Loss Curves — {BEST_CONFIG['name']}",
-        out_dir / "best_training_curves.png",
+        out_dir / "best_training_curves.png"
     )
     save_test_diagnostics_plot(
         test_preds,
         test_targets,
         test_diag,
         BEST_CONFIG["name"],
-        out_dir / "best_test_diagnostics.png",
+        out_dir / "best_test_diagnostics.png"
     )
 
     print(f"\nSaved:\n- {ckpt_path}\n- {json_path}\n- plots in {out_dir}")
