@@ -99,20 +99,287 @@ class MockAntAdapter(BaseAntAdapter):
 
 class MuJoCoAntAdapter(BaseAntAdapter):
     """
-    Placeholder adapter for integrating the trained ML Ant walk policy (Colab2).
-    Implement get_cell() by discretizing torso (x, y) into grid indices (row, col),
-    sense_walls() using local wall queries/raycasts around the current cell, and
-    execute_action() by running the goal-conditioned Ant gait policy for 1 cell.
+    MuJoCo adapter connecting the online A* executive to the trained ML Ant walk policy.
+    Uses fix_floor=False (dataset physics) and hides the duplicate unnamed plane visually only.
     """
 
-    def __init__(self, maze: MazeInstance, model_path: Optional[str] = None, policy_path: Optional[str] = None):
-        self.maze = maze
-        self.model_path = model_path
-        self.policy_path = policy_path
-        raise NotImplementedError(
-            "Connect your MuJoCo Ant XML scene and trained PyTorch walk policy here."
-        )
+    def __init__(
+        self,
+        maze: MazeInstance,
+        policy_path: str,
+        ml_dir: Optional[str] = None,
+        cell_size: float = 1.0,
+        wall_height: float = 0.35,
+        yaw_deg: float = 0.0,
+        action_duration: float = 10.0,
+        reach_tol: float = 0.15,
+        flip_up_z: float = 0.2,
+        fps: int = 25,
+        camera: str = "top_down",
+        record_video: bool = True,
+        render_size: Tuple[int, int] = (640, 480),
+        before_delay: float = 0.5,
+        device: Optional[str] = None,
+    ):
+        import sys
+        from pathlib import Path
 
+        if ml_dir is not None and str(ml_dir) not in sys.path:
+            sys.path.insert(0, str(ml_dir))
+
+        import mujoco
+        import torch
+        from maze_env import (
+            build_ant_maze_xml,
+            cell_to_world,
+            check_wall_collision,
+            encode_state,
+            get_wall_geom_ids,
+            set_target_marker,
+            world_to_cell,
+        )
+        from maze_mujoco import WalkPolicyController
+
+        self._mujoco = mujoco
+        self._cell_to_world = cell_to_world
+        self._world_to_cell = world_to_cell
+        self._encode_state = encode_state
+        self._check_wall_collision = check_wall_collision
+        self._set_target_marker = set_target_marker
+
+        self.maze = maze
+        self.h = maze.height
+        self.w = maze.width
+        self.cell_size = float(cell_size)
+        self.wall_height = float(wall_height)
+        self.action_duration = float(action_duration)
+        self.reach_tol = float(reach_tol)
+        self.flip_up_z = float(flip_up_z)
+        self.fps = int(fps)
+        self.camera = camera
+
+        xml, meta = build_ant_maze_xml(
+            grid=maze.grid,
+            start_cell=maze.start,
+            target_cell=maze.goal,
+            cell_size=self.cell_size,
+            wall_height=self.wall_height,
+            yaw=yaw_deg,
+            fix_floor=False,
+        )
+        gx, gy = meta["target_xy"]
+        goal_site_xml = (
+            f'        <site name="goal_site" type="box" '
+            f'pos="{gx:.4f} {gy:.4f} 0.01" '
+            f'size="{self.cell_size * 0.42:.4f} {self.cell_size * 0.42:.4f} 0.01" '
+            f'rgba="0.1 0.85 0.2 0.35"/>\n'
+        )
+        xml = xml.replace("</worldbody>", goal_site_xml + "    </worldbody>", 1)
+
+        self.model = mujoco.MjModel.from_xml_string(xml)
+        self.data = mujoco.MjData(self.model)
+        mujoco.mj_forward(self.model, self.data)
+
+        # Hide duplicate unnamed floor plane visually only (contacts remain identical)
+        for gid in range(self.model.ngeom):
+            name = mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_GEOM, gid)
+            if self.model.geom_type[gid] == mujoco.mjtGeom.mjGEOM_PLANE and not name:
+                self.model.geom_rgba[gid, 3] = 0.0
+
+        # Distinguish active 1-cell waypoint (amber) from final goal_site (green)
+        target_site_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "target_site")
+        if target_site_id >= 0:
+            self.model.site_rgba[target_site_id] = [0.95, 0.70, 0.10, 0.70]
+
+        self.wall_geom_ids = get_wall_geom_ids(self.model)
+        self.dt = float(self.model.opt.timestep)
+        self.render_every = max(1, int(round(1.0 / (self.fps * self.dt))))
+        self.ctrl_every = self.render_every  # 25 Hz control (matches dataset & maze_mujoco.py)
+
+        dev = torch.device(device) if device is not None else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.controller = WalkPolicyController(Path(policy_path), dev)
+        self.policy_name = self.controller.name
+
+        self.renderer = (
+            mujoco.Renderer(self.model, height=render_size[1], width=render_size[0])
+            if record_video
+            else None
+        )
+        self.frames: List[np.ndarray] = []
+        if self.renderer is not None and before_delay > 0:
+            f0 = self._render_frame()
+            self.frames.extend([f0] * max(1, int(round(before_delay * self.fps))))
+
+        xy0 = self.data.body("ant").xpos[:2].copy()
+        self.continuous_traj: List[List[float]] = [xy0.tolist()]
+        self.continuous_dist_m: float = 0.0
+        self.total_sim_steps: int = 0
+        self.wall_collision_steps: int = 0
+        self.wall_collision_actions: int = 0
+        self.flipped: bool = False
+
+    def _render_frame(self) -> np.ndarray:
+        if self.camera is not None:
+            self.renderer.update_scene(self.data, camera=self.camera)
+        else:
+            self.renderer.update_scene(self.data)
+        return self.renderer.render().copy()
+
+    def get_cell(self) -> Tuple[int, int]:
+        torso_xy = self.data.body("ant").xpos[:2]
+        r, c = self._world_to_cell(float(torso_xy[0]), float(torso_xy[1]), self.h, self.w, self.cell_size)
+        r = max(0, min(self.h - 1, r))
+        c = max(0, min(self.w - 1, c))
+        return (r, c)
+
+    def sense_walls(self, sensor_mode: str = "cardinal") -> Dict[Tuple[int, int], int]:
+        r, c = self.get_cell()
+        sensed: Dict[Tuple[int, int], int] = {}
+        geomid = np.array([-1], dtype=np.int32)
+
+        if sensor_mode == "cardinal":
+            torso_xy = self.data.body("ant").xpos[:2]
+            pnt = np.array([float(torso_xy[0]), float(torso_xy[1]), 0.5 * self.wall_height], dtype=np.float64)
+            for dr, dc in DIRS.values():
+                nr, nc = r + dr, c + dc
+                if not (0 <= nr < self.h and 0 <= nc < self.w):
+                    continue
+                nx, ny = self._cell_to_world(nr, nc, self.h, self.w, self.cell_size)
+                vec = np.array([nx - pnt[0], ny - pnt[1], 0.0], dtype=np.float64)
+                dist_to_center = float(np.linalg.norm(vec))
+                if dist_to_center < 1e-6:
+                    continue
+                vec /= dist_to_center
+                geomid[0] = -1
+                # flg_static=1 ignores the dynamic Ant body and only hits static world walls
+                hit_dist = self._mujoco.mj_ray(self.model, self.data, pnt, vec, None, 1, -1, geomid)
+                is_wall = (
+                    hit_dist >= 0.0
+                    and hit_dist < dist_to_center
+                    and int(geomid[0]) in self.wall_geom_ids
+                )
+                sensed[(nr, nc)] = CELL_WALL if is_wall else CELL_FREE
+        elif sensor_mode == "moore":
+            down = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+            for dr in (-1, 0, 1):
+                for dc in (-1, 0, 1):
+                    if dr == 0 and dc == 0:
+                        continue
+                    nr, nc = r + dr, c + dc
+                    if not (0 <= nr < self.h and 0 <= nc < self.w):
+                        continue
+                    nx, ny = self._cell_to_world(nr, nc, self.h, self.w, self.cell_size)
+                    pnt = np.array([nx, ny, self.wall_height + 0.5], dtype=np.float64)
+                    geomid[0] = -1
+                    hit_dist = self._mujoco.mj_ray(self.model, self.data, pnt, down, None, 1, -1, geomid)
+                    is_wall = hit_dist >= 0.0 and int(geomid[0]) in self.wall_geom_ids
+                    sensed[(nr, nc)] = CELL_WALL if is_wall else CELL_FREE
+        else:
+            raise ValueError(f"Unknown sensor_mode: {sensor_mode}")
+
+        return sensed
+
+    def execute_action(self, action: str) -> Tuple[bool, str]:
+        if action not in DIRS:
+            return False, f"Invalid action '{action}'."
+        if self.flipped:
+            return False, "Robot already flipped."
+
+        r, c = self.get_cell()
+        dr, dc = DIRS[action]
+        intended = (r + dr, c + dc)
+        if not (0 <= intended[0] < self.h and 0 <= intended[1] < self.w):
+            return False, f"Action '{action}' leaves grid bounds from {(r, c)}."
+
+        target_xy = np.asarray(
+            self._cell_to_world(intended[0], intended[1], self.h, self.w, self.cell_size),
+            dtype=float,
+        )
+        self._set_target_marker(self.model, self.data, target_xy)
+        if hasattr(self.controller, "reset"):
+            self.controller.reset()
+
+        sim_steps = max(1, int(round(self.action_duration / self.dt)))
+        last_xy = self.data.body("ant").xpos[:2].copy()
+        reached = False
+        action_collided = False
+
+        for step in range(sim_steps):
+            if step % self.ctrl_every == 0:
+                state, info = self._encode_state(self.model, self.data, target_xy)
+                xy = info["robot_xy"].copy()
+                self.continuous_dist_m += float(np.linalg.norm(xy - last_xy))
+                last_xy = xy
+                self.continuous_traj.append(xy.tolist())
+
+                if info["target_dist"] <= self.reach_tol:
+                    reached = True
+                    break
+                if state[5] < self.flip_up_z:
+                    self.flipped = True
+                    break
+                self.data.ctrl[:] = np.asarray(self.controller.step(state, info), dtype=float)
+
+            self._mujoco.mj_step(self.model, self.data)
+            self.total_sim_steps += 1
+
+            if self._check_wall_collision(self.model, self.data, self.wall_geom_ids):
+                self.wall_collision_steps += 1
+                action_collided = True
+
+            if self.renderer is not None and step % self.render_every == 0:
+                self.frames.append(self._render_frame())
+
+        state, info = self._encode_state(self.model, self.data, target_xy)
+        xy = info["robot_xy"].copy()
+        self.continuous_dist_m += float(np.linalg.norm(xy - last_xy))
+        self.continuous_traj.append(xy.tolist())
+
+        if info["target_dist"] <= self.reach_tol:
+            reached = True
+        if state[5] < self.flip_up_z:
+            self.flipped = True
+        if action_collided:
+            self.wall_collision_actions += 1
+
+        observed = self.get_cell()
+        if self.flipped:
+            return False, f"Robot flipped during '{action}' at {observed}."
+        if not reached:
+            return False, f"Timeout on '{action}': dist={info['target_dist']:.3f}m, cell={observed}."
+        if observed != intended:
+            return False, f"Drifted on '{action}': ended at {observed} instead of {intended}."
+        return True, "OK"
+
+    def save_video(self, out_path: str, after_delay: float = 0.8) -> None:
+        if self.renderer is None or not self.frames:
+            return
+        import mediapy as media
+
+        frames = list(self.frames)
+        if after_delay > 0:
+            self._mujoco.mj_forward(self.model, self.data)
+            end_frame = self._render_frame()
+            frames.extend([end_frame] * max(1, int(round(after_delay * self.fps))))
+        os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+        media.write_video(out_path, frames, fps=self.fps)
+
+    def get_metrics(self) -> Dict:
+        return {
+            "policy_name": self.policy_name,
+            "flipped": self.flipped,
+            "wall_collision_actions": self.wall_collision_actions,
+            "wall_collision_steps": self.wall_collision_steps,
+            "total_sim_steps": self.total_sim_steps,
+            "total_sim_time_s": round(self.total_sim_steps * self.dt, 3),
+            "continuous_dist_m": round(self.continuous_dist_m, 4),
+            "continuous_trajectory": [[round(p[0], 4), round(p[1], 4)] for p in self.continuous_traj],
+        }
+
+    def close(self) -> None:
+        if self.renderer is not None:
+            self.renderer.close()
+            self.renderer = None
 
 def run_online_navigation(
     maze: MazeInstance,
@@ -122,7 +389,8 @@ def run_online_navigation(
     max_actions: Optional[int] = None,
     seed: int = 0,
     save_log_path: Optional[str] = None,
-    verbose: bool = False
+    verbose: bool = False,
+    adapter: Optional[BaseAntAdapter] = None
 ) -> Dict:
     """
     Execute closed-loop online navigation with A*:
@@ -135,7 +403,7 @@ def run_online_navigation(
     if max_actions is None:
         max_actions = max(50, maze.height * maze.width * 6)
 
-    sim = MockAntAdapter(maze.grid, maze.start, slip_prob=slip_prob, seed=seed)
+    sim = adapter if adapter is not None else MockAntAdapter(maze.grid, maze.start, slip_prob=slip_prob, seed=seed)
     opt_known = astar(maze.grid, maze.start, maze.goal)
     opt_known_len = opt_known.cost
     opt_known_path = opt_known.path
@@ -254,6 +522,12 @@ def run_online_navigation(
             "mismatch": mismatch
         })
 
+        if getattr(sim, "flipped", False):
+            stop_reason = f"Robot flipped during action '{act}' at {cur}."
+            if verbose:
+                print(f"[STOP] {stop_reason}")
+            break
+
         if mismatch:
             replans += 1
             res = astar(belief, cur, maze.goal)
@@ -302,6 +576,8 @@ def run_online_navigation(
         "belief_grid": belief if unknown_maze else None,
         "history": history
     }
+    if hasattr(sim, "get_metrics"):
+        report["mujoco_metrics"] = sim.get_metrics()
     if save_log_path:
         _save_json(save_log_path, report)
         if verbose:
