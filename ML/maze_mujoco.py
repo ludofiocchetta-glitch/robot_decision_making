@@ -1,3 +1,6 @@
+import os
+os.environ.setdefault("MUJOCO_GL", "egl")
+
 import json
 from pathlib import Path
 
