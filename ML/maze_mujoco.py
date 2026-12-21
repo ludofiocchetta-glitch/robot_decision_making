@@ -122,13 +122,23 @@ def save_trajectories_plot(results: dict, cell_size: float, reach_tol: float, ou
 
 
 def resolve_checkpoints() -> list[tuple[str, Path]]:
+    search_dirs = [Path(__file__).resolve().parent, CKPT_DIR]
+
+    def find_first(names: tuple[str, ...]) -> Path | None:
+        for d in search_dirs:
+            for name in names:
+                p = d / name
+                if p.exists():
+                    return p
+        return None
+
     pairs = []
-    if (CKPT_DIR / "best_walk_policy.pt").exists():
-        pairs.append(("baseline", CKPT_DIR / "best_walk_policy.pt"))
-    for name in ("best_walk_tune_policy.pt", "best_walk_policy_tuned.pt"):
-        if (CKPT_DIR / name).exists():
-            pairs.append(("tuned", CKPT_DIR / name))
-            break
+    base = find_first(("best_walk_policy.pt",))
+    if base is not None:
+        pairs.append(("baseline", base))
+    tuned = find_first(("best_walk_tune_policy.pt", "best_walk_policy_tuned.pt"))
+    if tuned is not None:
+        pairs.append(("tuned", tuned))
     return pairs
 
 
@@ -152,7 +162,7 @@ def main():
 
     ckpts = resolve_checkpoints()
     if not ckpts:
-        raise FileNotFoundError(f"No checkpoint found in {CKPT_DIR}")
+        raise FileNotFoundError(f"No checkpoint found in {Path(__file__).resolve().parent} or {CKPT_DIR}")
 
     results = {}
     for label, ckpt_path in ckpts:
