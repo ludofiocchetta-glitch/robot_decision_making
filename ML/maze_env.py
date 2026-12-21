@@ -242,7 +242,7 @@ def build_ant_maze_xml(
     wall_thickness: float = 0.06,
     add_border: bool | None = None,
     target_radius: float = 0.15,
-    fix_floor: bool = True,
+    fix_floor: bool = False,
     **ant_kwargs,
 ) -> tuple[str, dict]:
     """Build MJCF XML for the ant inside a maze (occupancy grid and/or cell-edge walls)."""
@@ -396,7 +396,7 @@ def encode_state(model, data, target, robot_body: str = "ant"):
     torso_yaw = float(np.arctan2(torso_rot[1, 0], torso_rot[0, 0]))
 
     torso_vel = np.zeros(6)
-    mujoco.mj_objectVelocity(model, data, mujoco.mjtObj.mjOBJ_BODY, torso.id, torso_vel, 1)
+    mujoco.mj_objectVelocity(model, data, mujoco.mjtObj.mjOBJ_XBODY, torso.id, torso_vel, 1)
 
     joint_pos = data.qpos[7:15].copy()
     joint_vel = data.qvel[6:14].copy()

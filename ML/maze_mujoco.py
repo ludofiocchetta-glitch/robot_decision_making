@@ -156,7 +156,7 @@ def main():
 
     # Open arena with target_site and camere top_down/track ready (without walls)
     model, data, meta = load_ant_maze(
-        n_rows=3, n_cols=3, add_border=False, cell_size=cell_size, fix_floor=True
+        n_rows=3, n_cols=3, add_border=False, cell_size=cell_size, fix_floor=False
     )
     renderer = mujoco.Renderer(model, height=480, width=640)
 
