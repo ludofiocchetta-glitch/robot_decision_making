@@ -123,6 +123,8 @@ def main():
                 maze=maze,
                 policy_path=str(policy_path),
                 ml_dir=str(ML_DIR),
+                cell_size=1.2,
+                action_duration=12.0,
                 camera=args.camera,
                 record_video=record_video
             )

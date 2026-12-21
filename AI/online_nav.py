@@ -346,7 +346,11 @@ class MuJoCoAntAdapter(BaseAntAdapter):
         if self.flipped:
             return False, f"Robot flipped during '{action}' at {observed}."
         if not reached:
-            return False, f"Timeout on '{action}': dist={info['target_dist']:.3f}m, cell={observed}."
+            return False, (
+                f"Timeout on '{action}': dist={info['target_dist']:.3f}m, "
+                f"xy=({xy[0]:.3f},{xy[1]:.3f}), up_z={state[5]:.2f}, "
+                f"collided={action_collided}, cell={observed}."
+            )
         if observed != intended:
             return False, f"Drifted on '{action}': ended at {observed} instead of {intended}."
         return True, "OK"
@@ -461,7 +465,8 @@ def run_online_navigation(
         mode_lbl = "UNKNOWN" if unknown_maze else "KNOWN"
         print(f"=== Online Navigation [{mode_lbl}] | {maze.name} | slip={slip_prob} ===")
         print(f"[PLAN] Initial A* plan: {first_plan_len} steps (true opt={opt_known_len})")
-
+    
+    consecutive_timeouts = 0
     while steps < max_actions:
         if cur == maze.goal:
             success = True
@@ -527,6 +532,16 @@ def run_online_navigation(
             if verbose:
                 print(f"[STOP] {stop_reason}")
             break
+
+        if not ok and "Timeout" in msg:
+            consecutive_timeouts += 1
+            if consecutive_timeouts >= 3:
+                stop_reason = f"Stuck after {consecutive_timeouts} consecutive timeouts at {cur}."
+                if verbose:
+                    print(f"[STOP] {stop_reason}")
+                break
+        else:
+            consecutive_timeouts = 0
 
         if mismatch:
             replans += 1
