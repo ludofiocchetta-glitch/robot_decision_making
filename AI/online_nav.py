@@ -318,7 +318,10 @@ class MuJoCoAntAdapter(BaseAntAdapter):
                 if state[5] < self.flip_up_z:
                     self.flipped = True
                     break
-                self.data.ctrl[:] = np.asarray(self.controller.step(state, info), dtype=float)
+                p_state = state.copy()
+                if p_state[0] > 0.90:
+                    p_state[0] = 0.90
+                self.data.ctrl[:] = np.asarray(self.controller.step(p_state, info), dtype=float)
 
             self._mujoco.mj_step(self.model, self.data)
             self.total_sim_steps += 1
